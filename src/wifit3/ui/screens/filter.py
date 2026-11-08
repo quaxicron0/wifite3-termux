@@ -155,6 +155,8 @@ class FilterBar(HorizontalScroll):
 
     def focus_power(self) -> None:
         select = self.query_one("#filter-power", Select)
+        if not select.display:          # hidden by a narrow-screen rule
+            return
         select.focus()
         select.expanded = True
 

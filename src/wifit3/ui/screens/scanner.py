@@ -142,17 +142,27 @@ class ScannerView(Screen):
     app: "WifiteApp"
 
     HORIZONTAL_BREAKPOINTS = [
-        (0, "-narrow"), (76, "-compact"), (84, "-medium"), (89, "-large"), (98, "-wide"),
+        (0, "-tiny"), (54, "-narrow"), (76, "-compact"), (84, "-medium"), (89, "-large"),
+        (98, "-wide"),
     ]
+    VERTICAL_BREAKPOINTS = [(0, "-short"), (30, "-tall")]
 
     CSS = """
+    ScannerView.-tiny #filter-encryption-label,
     ScannerView.-narrow #filter-encryption-label,
     ScannerView.-compact #filter-encryption-label { display: none; }
+    ScannerView.-tiny #filter-hide-silenced { display: none; }
+    ScannerView.-tiny #filter-encryption { width: 7; margin-right: 0; }
+    ScannerView.-tiny #filter-channels { margin-right: 0; }
+    ScannerView.-tiny FilterBar > Input { min-width: 8; }
+    ScannerView.-short #system-log { height: 5; }
     ScannerView.-medium #filter-encryption-label,
     ScannerView.-large #filter-encryption-label { width: 3; }
+    ScannerView.-tiny #filter-channels-label,
     ScannerView.-narrow #filter-channels-label { display: none; }
     ScannerView.-compact #filter-channels-label,
     ScannerView.-medium #filter-channels-label { width: 2; }
+    ScannerView.-tiny #filter-power-label,
     ScannerView.-narrow #filter-power-label,
     ScannerView.-compact #filter-power-label,
     ScannerView.-medium #filter-power-label,
@@ -209,7 +219,8 @@ class ScannerView(Screen):
         with Vertical():
             yield FilterBar(supported)
             yield APTable(id="ap-table")
-            yield SelectableRichLog(id="system-log", markup=True, highlight=True)
+            yield SelectableRichLog(id="system-log", markup=True, highlight=True,
+                                    wrap=True, min_width=0)
         yield GlobalJobTracker()
         yield Footer()
 
@@ -492,7 +503,7 @@ class ScannerView(Screen):
         # Bypass RichLog's emojis (would turn :ab: / :cd: inside a BSSID into 🆎 / 💿).
         if isinstance(text, str):
             text = Text.from_markup(text, emoji=False)
-        log.write(text)
+        log.write(text, shrink=True)
 
     # ----- Sort --------------------------------------------------------------
 

@@ -1,6 +1,9 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
+
+[manifest]
+overrides = [{ name = "libusb-package", marker = "sys_platform != 'android'" }]
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -1394,7 +1397,7 @@ wheels = [
 name = "wifit3"
 source = { editable = "." }
 dependencies = [
-    { name = "libusb-package", marker = "platform_machine != 'armv7l'" },
+    { name = "libusb-package", marker = "sys_platform != 'android'" },
     { name = "platformdirs" },
     { name = "pyusb" },
     { name = "rich" },

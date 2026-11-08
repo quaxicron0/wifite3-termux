@@ -41,6 +41,50 @@ Tests require no hardware: all USB interactions are mocked via `pytest-mock`. `a
 
 **Never run `ruff format`.**
 
+### Termux / unrooted Android (local shim, not upstream)
+
+`usb_patch.py` (repo root) is a local launcher shim: Android denies libusb enumeration and
+`libusb_open`, so it wraps the single fd `termux-usb` grants and registers a `UsbBackend`
+through `set_usb_backend_factory()`. It is imported before `wifit3.__main__.main()`.
+
+```bash
+~/run_wifit3.sh                 # picks the adapter from termux-usb -l and starts
+~/run_wifit3.sh --print         # show the device it would use
+~/run_wifit3.sh /dev/bus/usb/001/002   # force one device
+```
+
+`~/run_wifit3.sh` is dual-mode: run with no arguments it lists devices with `termux-usb -l`,
+picks the only one (or demands an explicit path when several are plugged), exports
+`WIFIT3_USB_NODE`, and re-execs itself through `termux-usb -r -e`. The child invocation gets the
+granted fd as its only numeric argument and runs:
+`cd ~/wifit3 && uv run --no-dev python3 -u -c "import sys; import usb_patch; sys.argv = sys.argv[:1];
+from wifit3.__main__ import main; main()" <fd>`. Android's SELinux blocks `/sys/bus/usb/*/*`,
+so VID:PID filtering before the grant is not possible: one device is automatic, several need a path.
+
+`uv sync --no-dev` is required on Termux (pyinstaller needs `ldd`); `[tool.uv] override-dependencies`
+excludes `libusb-package` on Android. Verify the transport with a live bring-up, not just import:
+`manager.devices()` → `manager.wlan_iface()` → `await iface.connect()`.
+
+RTL8822BU RX gotcha: the WiFi bulk-IN is the one on the same interface as the bulk-OUT
+(`0x84`/`0x05` on interface 2), not the first bulk-IN in the config (`0x82`, interface 0's
+Bluetooth HCI). `Rtl8822buTransport._bulk_in_ep` picks the paired endpoint; regression test in
+`tests/chips/rtl8822bu_dkms/test_transport.py`.
+
+GitHub fork: https://github.com/quaxicron0/wifite3-termux (user quaxicron0); `gh auth login`
+device flow is used because Termux has no browser integration for gh.
+
+Phone TUI (Termux, ~50x22): Scanner uses `-tiny` < 54 cols, `-short` < 30 rows; the filter bar
+drops the silenced checkbox in `-tiny` and all controls fit one row, `#system-log` is 5 rows on
+`-short`. The Vault drawer stacks (`#vault-main` vertical) with an 8-row AP table strip and the
+rest for the item panel; `Button.tool-btn` is a 2x2 grid in `-tiny` (Hashcat / CPU Crack /
+Hashtopolis / PIN 8).
+
+`PIN_CRACK` (`vault/tools/pin_crack.py`) is a phone tool: 6 threads (~2.4k PMK/s, 8-digit space
+≈ 11.6 h), checkpointed to `<captures_dir>/<capture stem>.pin8` and resumed by a new job for the
+same capture. `quick_start` on the tool means the Vault button queues it with no modal (and
+refuses a duplicate while one is queued/running). No hashcat on Termux: GPU cracking is a PC
+mask run (`hashcat -m 22000 -a 3 <file.hc22000> ?d?d?d?d?d?d?d?d`), logged on launch.
+
 ## Architecture Overview
 
 Wifit3 is a userland 802.11 auditing tool. It communicates directly with USB wireless devices via **PyUSB**.

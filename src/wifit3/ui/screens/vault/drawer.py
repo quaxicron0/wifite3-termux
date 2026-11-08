@@ -82,6 +82,8 @@ class VaultDrawer(ModalScreen):
         width: 100%;
         height: 1fr;
     }
+    /* On a phone the AP list is a strip and the AP's own panel gets the rest. */
+    VaultDrawer.-tiny #vault-table { height: 8; }
     VaultDrawer.-short #vault-content {
         height: 100%;
         max-height: 100%;

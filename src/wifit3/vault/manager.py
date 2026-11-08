@@ -13,6 +13,7 @@ from wifit3.vault.tools.base import VaultTool, job_file, jobs_dir
 from wifit3.vault.tools.cpu_crack import CpuCrackTool
 from wifit3.vault.tools.hashcat import HashcatTool
 from wifit3.vault.tools.hashtopolis import HashtopolisTool
+from wifit3.vault.tools.pin_crack import PinCrackTool
 from wifit3.vault.tools.sae_crack import SaeCpuCrackTool
 from wifit3.crack import wpa_psk
 from wifit3.crack.hc22000_format import read_hc22000
@@ -50,6 +51,7 @@ class JobManager:
         self.register_tool(HashcatTool())
         self.register_tool(CpuCrackTool())
         self.register_tool(HashtopolisTool())
+        self.register_tool(PinCrackTool())
         self.register_tool(SaeCpuCrackTool())
         self._load()
 

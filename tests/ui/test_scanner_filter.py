@@ -90,6 +90,123 @@ class _ScannerHost(App):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("width", "encryption_label_text", "channels_label_text", "power_label_id"), [
+    (75, None, None, None), (76, None, "Ch", None), (83, None, "Ch", None),
+    (84, "Enc", "Ch", "#filter-power-short-label"), (88, "Enc", "Ch", "#filter-power-short-label"),
+    (89, "Enc", "Channel", "#filter-power-short-label"),
+    (97, "Enc", "Channel", "#filter-power-short-label"),
+    (98, "Encryption", "Channel", "#filter-power-label"),
+])
+async def test_filter_bar_labels_shrink_then_hide_as_the_terminal_narrows(
+        width, encryption_label_text, channels_label_text, power_label_id):
+    app = _ScannerHost(_FakeArray([], list(range(1, 15)) + [36, 40, 149]))
+    async with app.run_test(size=(width, 24)) as pilot:
+        await pilot.pause(0)
+        scanner = app.screen
+        encryption_label = scanner.query_one("#filter-encryption-label", Label)
+        channels_label = scanner.query_one("#filter-channels-label", Label)
+        encryption = scanner.query_one("#filter-encryption")
+        filter_input = scanner.query_one("#filter-text", Input)
+        assert str(scanner.query_one("#filter-channels", Button).label) == "2.4G + 5G"
+
+        assert filter_input.region.y == encryption.region.y
+        for label, text in ((encryption_label, encryption_label_text),
+                            (channels_label, channels_label_text)):
+            if text is None:
+                assert label.display is False
+            else:
+                assert label.region.height == 1
+                assert label.region.width == len(text)
+        for label_id in ("#filter-power-label", "#filter-power-short-label"):
+            assert scanner.query_one(label_id, Label).display is (label_id == power_label_id)
+        if channels_label_text is not None:
+            assert scanner.query_one(FilterBar).max_scroll_x == 0
+
+
+@pytest.mark.asyncio
+async def test_filter_bar_scrolls_when_future_controls_exceed_its_width():
+    app = _ScannerHost(_FakeArray([], [1, 6, 11]))
+    async with app.run_test(size=(54, 24)) as pilot:
+        await pilot.pause(0)
+        filter_bar = app.screen.query_one(FilterBar)
+        filter_input = filter_bar.query_one("#filter-text", Input)
+        assert 16 <= filter_input.region.width <= 32
+        assert filter_bar.max_scroll_x > 0
+
+
+@pytest.mark.asyncio
+async def test_phone_width_fits_the_filter_bar_without_horizontal_scrolling():
+    app = _ScannerHost(_FakeArray([], [1, 6, 11]))
+    async with app.run_test(size=(50, 24)) as pilot:
+        await pilot.pause(0)
+        scanner = app.screen
+        filter_bar = scanner.query_one(FilterBar)
+        assert filter_bar.max_scroll_x == 0
+        assert scanner.query_one("#filter-hide-silenced").display is False
+        assert scanner.query_one("#filter-text", Input).region.width >= 8
+
+
+@pytest.mark.asyncio
+async def test_p_opens_the_power_dropdown():
+    app = _ScannerHost(_FakeArray([], [1, 6, 11]))
+    async with app.run_test(size=(120, 24)) as pilot:
+        await pilot.pause(0)
+        await pilot.press("p")
+        await pilot.pause(0)
+        power = app.screen.query_one("#filter-power", Select)
+        assert power.has_focus_within and power.expanded
+
+
+@pytest.mark.asyncio
+async def test_power_filter_hides_rows_but_keeps_registry():
+    near_ap = AccessPoint(bssid="aa:bb:cc:00:00:01", ssid="Near", channel=1,
+                          signal_by_card={"card": -50})
+    far_ap = AccessPoint(bssid="aa:bb:cc:00:00:02", ssid="Far", channel=1,
+                         signal_by_card={"card": -85})
+
+    app = _ScannerHost(_FakeArray([near_ap, far_ap], [1, 6, 11]))
+    async with app.run_test() as pilot:
+        await pilot.pause(0)
+        scanner = app.screen
+        table = scanner.query_one("#ap-table", APTable)
+
+        scanner._scan_filter = ScanFilter(min_signal=-80)
+        scanner.refresh_table()
+        assert table.row_count == 1
+        assert near_ap.bssid in scanner.ap_cache
+        assert far_ap.bssid in app.array.access_points
+
+
+@pytest.mark.asyncio
+async def test_encryption_filter_hides_rows_but_keeps_registry():
+    open_ap = AccessPoint(bssid="aa:bb:cc:00:00:01", ssid="OpenNet", channel=1, encryption="OPEN")
+    wpa2_ap = AccessPoint(bssid="aa:bb:cc:00:00:02", ssid="SecureNet", channel=1, akms=["PSK"])
+
+    app = _ScannerHost(_FakeArray([open_ap, wpa2_ap], [1, 6, 11]))
+    async with app.run_test() as pilot:
+        await pilot.pause(0)
+        scanner = app.screen
+        assert isinstance(scanner, ScannerView)
+        table = scanner.query_one("#ap-table", APTable)
+
+        scanner.refresh_table()
+        assert table.row_count == 2
+
+        scanner._scan_filter = ScanFilter(encryption=EncryptionFilter.WPA)
+        scanner.refresh_table()
+        assert table.row_count == 1
+        assert wpa2_ap.bssid in scanner.ap_cache
+        assert open_ap.bssid not in scanner.ap_cache
+        # Display-only: the hidden AP is still in the registry.
+        assert open_ap.bssid in app.array.access_points
+
+        scanner._scan_filter = ScanFilter()
+        scanner.refresh_table()
+        assert table.row_count == 2
+        assert open_ap.bssid in scanner.ap_cache
+
+
+@pytest.mark.asyncio
 async def test_filtered_ap_is_evicted_after_it_expires():
     open_ap = AccessPoint(bssid="aa:bb:cc:00:00:01", ssid="OpenNet", channel=1, encryption="OPEN")
     app = _ScannerHost(_FakeArray([open_ap], [1, 6, 11]))

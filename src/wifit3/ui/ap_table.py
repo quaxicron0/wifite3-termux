@@ -249,7 +249,10 @@ COLUMN_KEYS: Tuple[str, ...] = tuple(column.key for column in COLUMNS)
 _HEADER_WIDTHS: Tuple[int, ...] = tuple(Text(column.label).cell_len + 2 for column in COLUMNS)
 _BY_KEY: Dict[str, Column] = {column.key: column for column in COLUMNS}
 _CLIENTS_INDEX = COLUMN_KEYS.index("clients")
-_CHIPSET_INDEX = COLUMN_KEYS.index("chipset")
+# Dropped one at a time, right-to-left by usefulness, until the row fits the visible width.
+_OVERFLOW_HIDE_ORDER: Tuple[str, ...] = ("chipset", "identity", "wps", "beacons", "clients")
+# Last resort on a phone-width screen: borrow from SSID rather than clip ENCRYPT.
+_SSID_OVERFLOW_FLOOR = 12
 
 
 @dataclass(slots=True)
@@ -497,6 +500,7 @@ class APTable(ScrollView, can_focus=True):
         ]
         widths[0] = self._ssid_width_fitting_clients(widths)
         shown = self._shown_columns(widths)
+        widths[0] = self._ssid_width_fitting_shown(widths, shown)
         if widths != self._widths or shown != self._shown:
             self._widths = widths
             self._shown = shown
@@ -513,12 +517,17 @@ class APTable(ScrollView, can_focus=True):
         return sum(self._widths[index] + 2 * _CELL_PADDING for index in self._shown)
 
     def _shown_columns(self, widths: List[int]) -> Tuple[int, ...]:
-        """Every column, less CHIPSET when the full row would overflow the visible width."""
-        every = tuple(range(len(COLUMNS)))
+        """Fit the row to the visible width by dropping low-priority columns; SSID, CH, POWER
+        and ENCRYPT always survive, since a phone-width screen needs exactly those."""
+        shown = list(range(len(COLUMNS)))
         visible_width = self.scrollable_content_region.width
-        if not visible_width or sum(widths) + 2 * _CELL_PADDING * len(widths) <= visible_width:
-            return every
-        return tuple(index for index in every if index != _CHIPSET_INDEX)
+        if not visible_width:
+            return tuple(shown)
+        for key in _OVERFLOW_HIDE_ORDER:
+            if sum(widths[index] + 2 * _CELL_PADDING for index in shown) <= visible_width:
+                break
+            shown.remove(COLUMN_KEYS.index(key))
+        return tuple(shown)
 
     def _ssid_width_fitting_clients(self, widths: List[int]) -> int:
         visible_width = self.scrollable_content_region.width
@@ -528,6 +537,16 @@ class APTable(ScrollView, can_focus=True):
         width_after_ssid = sum(columns_after_ssid) + 2 * _CELL_PADDING * len(columns_after_ssid)
         width_left_for_ssid = visible_width - width_after_ssid - 2 * _CELL_PADDING
         return max(COLUMNS[0].min_width, min(widths[0], width_left_for_ssid))
+
+    def _ssid_width_fitting_shown(self, widths: List[int], shown: Tuple[int, ...]) -> int:
+        """The surviving columns can still overrun a phone width: take the difference out of
+        the SSID (down to a readable floor) so ENCRYPT never falls off the edge."""
+        visible_width = self.scrollable_content_region.width
+        if not visible_width or 0 not in shown:
+            return widths[0]
+        others = sum(widths[index] + 2 * _CELL_PADDING for index in shown if index)
+        room = visible_width - others - 2 * _CELL_PADDING
+        return max(_SSID_OVERFLOW_FLOOR, min(widths[0], room))
 
     def _refit_ssid_width(self) -> None:
         self._widths_stale = True

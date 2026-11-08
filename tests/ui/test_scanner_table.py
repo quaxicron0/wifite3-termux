@@ -130,3 +130,17 @@ async def test_chipset_sort_keeps_blank_rows_last(reverse):
     rows = [_row(0, chipset=""), _row(1, chipset="Broadcom"), _row(2, chipset="MediaTek")]
     ordered = sorted(rows, key=lambda row: column.sort_key(row, reverse), reverse=reverse)
     assert ordered[-1].chipset == ""
+
+
+async def test_phone_width_keeps_the_essential_columns_and_fits():
+    """A ~50-column phone screen: SSID/CH/POWER/ENCRYPT survive, the wide columns go."""
+    app = _TableHost()
+    async with app.run_test(size=(50, 16)) as pilot:
+        table = app.query_one("#t", APTable)
+        table.set_rows(_rows(40))
+        await pilot.pause()
+        shown = set(table._shown)
+        essential = {"ssid", "channel", "signal", "encryption"}
+        assert {COLUMN_KEYS.index(key) for key in essential} <= shown
+        assert COLUMN_KEYS.index("clients") not in shown
+        assert table._content_width() <= table.scrollable_content_region.width

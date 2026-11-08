@@ -28,6 +28,8 @@ def require_hashlines(path: str) -> list[tuple[str, Hc22000Line]]:
 class VaultTool(ABC):
     name: ToolName
     label: str                  # what the UI calls the tool, e.g. "Hashcat"
+    description: str = ""       # one line on what the tool does, e.g. "8-digit numeric PIN"
+    quick_start: bool = False   # one press queues it: no launch modal, no settings
     capabilities: ToolCapability
     capture_types: frozenset[CaptureType]   # the capture kinds its button is offered for
 

@@ -92,3 +92,6 @@ addopts = "--import-mode=importlib -m 'not slow' --ignore=tests/chips"
 markers = [
     "slow: heavyweight end-to-end WEP crypto proof; deselected by default (see addopts).",
 ]
+
+[tool.uv]
+override-dependencies = ["libusb-package; sys_platform != 'android'"]

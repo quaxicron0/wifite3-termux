@@ -18,8 +18,18 @@ from textual.widgets.selection_list import Selection
 
 from wifit3.campaigns.campaign import Campaign
 from wifit3.crack.hc22000_format import Hc22000Line
-from wifit3.models import HASHLINE_CAPTURE_TYPES, CaptureType, PersistedCapture
-from wifit3.persist.ap_state import ApState, DatedHashline, Key, PasswordStatus
+from wifit3.models import (
+    CREDENTIAL_NAMES, HASHLINE_CAPTURE_TYPES, CaptureType, PersistedCapture, ToolStatus,
+)
+from wifit3.persist.ap_state import (
+    ApState,
+    DatedHashline,
+    Key,
+    LiveVerification,
+    PasswordStatus,
+    epoch_sort_key,
+)
+from wifit3.persist.exhaustion import ExhaustedWordlist
 from wifit3.persist.pcap.handshakes import FourWayHandshake
 from wifit3.ui.colors import KEY_CHIP_STYLE, PASSWORD_MISMATCH_COLOR
 from wifit3.ui.encryption_format import sae_commit_status_label
@@ -141,6 +151,10 @@ class _ApStatePanel(VerticalGroup):
     }}
 
     Screen.{TINY} _ApStatePanel Button.tool-btn {{ height: 1; border: none; }}
+    Screen.{TINY} _ApStatePanel .tools {{
+        layout: grid; grid-size: 2; grid-columns: 1fr 1fr;
+    }}
+    Screen.{TINY} _ApStatePanel .tools Button.tool-btn {{ width: 1fr; min-width: 0; margin: 0; }}
     Screen.{SHORT} _ApStatePanel Button.key-btn, Screen.{TINY} _ApStatePanel Button.key-btn,
     Screen.{NARROW} _ApStatePanel Button.key-btn {{
         height: 1; border: none;
@@ -151,13 +165,16 @@ class _ApStatePanel(VerticalGroup):
     }}
     Screen.{TINY} _ApStatePanel .ssids _SsidLine.-older, Screen.{NARROW} _ApStatePanel .ssids _SsidLine.-older,
     Screen.{TINY} _ApStatePanel .ssids .dates, Screen.{NARROW} _ApStatePanel .ssids .dates,
-    Screen.{TINY} _ApStatePanel .ssids Rule, Screen.{NARROW} _ApStatePanel .ssids Rule {{
+    Screen.{TINY} _ApStatePanel .ssids Rule, Screen.{NARROW} _ApStatePanel .ssids Rule,
+    Screen.{TINY} _ApStatePanel Rule.-horizontal {{
         display: none;
     }}
     Screen.{TINY} _ApStatePanel .status, Screen.{NARROW} _ApStatePanel .status,
     Screen.{TINY} _ApStatePanel Rule.uncracked-rule, Screen.{NARROW} _ApStatePanel Rule.uncracked-rule {{
         margin-top: 0;
     }}
+    Screen.{TINY} _ApStatePanel .uncracked {{ margin-top: 0; }}
+    Screen.{TINY} _ApStatePanel .selected-count {{ display: none; }}
     Screen.{TALL}.{WIDE} _ApStatePanel .uncracked {{ max-height: 12; }}
     """
 
@@ -442,6 +459,9 @@ class _ApStatePanel(VerticalGroup):
             return
         capture = state.hashline_capture
         selected = self._selected_hashlines()
+        if tool.quick_start:
+            self._queue_quick_start(tool, capture, selected)
+            return
 
         def _on_config(config: dict | None) -> None:
             if not config:
@@ -486,6 +506,19 @@ class _ApStatePanel(VerticalGroup):
                                                  probed_ssids=self.app.vault.probed_ssids(),
                                                  eap_identities=self.app.vault.eap_identities(),
                                                  capture_ids=[commit.capture_id]), _on_config)
+
+    def _queue_quick_start(self, tool: VaultTool, capture: PersistedCapture,
+                           selected: list[DatedHashline]) -> None:
+        """Queue ``tool``'s default job unless one is already queued or running for this capture."""
+        manager = self.app.vault.manager
+        busy = any(job.tool_name == tool.name and job.capture_path == capture.path
+                   and job.status in (ToolStatus.QUEUED, ToolStatus.RUNNING)
+                   for job in manager.jobs.values())
+        if busy:
+            self.notify(f"{tool.label} is already running for this capture")
+            return
+        job_id = manager.submit_job(tool.name, capture, {}, hashlines=[h.raw for h in selected])
+        self.notify(f"Queued job: {job_id}")
 
 
 class VaultItemView(Vertical):
