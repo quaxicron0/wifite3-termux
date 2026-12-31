@@ -4,12 +4,14 @@ import time
 
 import pytest
 from textual.app import App
+from textual.widgets import Button, Input, Label, Select
 
 from wifit3.models import AccessPoint
+from wifit3.ui.ap_table import APTable
 from wifit3.wlan.sink import WlanSink
 from wifit3.persist.vault import Vault
 from wifit3.ui.app import WifiteApp
-from wifit3.ui.screens.filter import EncryptionFilter, ScanFilter
+from wifit3.ui.screens.filter import EncryptionFilter, FilterBar, ScanFilter
 from wifit3.ui.screens.scanner import ScannerView
 
 
