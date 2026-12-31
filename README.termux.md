@@ -195,8 +195,8 @@ its short layout below 30 rows.
   `ui/` the Textual screens, `vault/` the cracking jobs.
 - `TASK.md` — this fork's working notes.
 
-Full project documentation lives in [`README.upstream.md`](README.upstream.md) and
-[`docs/`](docs/).
+Full project documentation lives in the [upstream wifit3 README](https://github.com/derv82/wifit3#readme)
+and [`docs/`](docs/).
 
 ---
 
