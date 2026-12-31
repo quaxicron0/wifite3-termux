@@ -84,7 +84,7 @@ include = [
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "termux", "."]
 # `-m 'not slow'` deselects the @pytest.mark.slow tests on every run.
 # Opt in with `uv run pytest -m slow`; run everything with `uv run pytest -m 'slow or not slow'`.
 # `--ignore=tests/chips` leaves the driver tests out; run them with `uv run pytest tests/chips`.

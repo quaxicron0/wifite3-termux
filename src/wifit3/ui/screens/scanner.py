@@ -130,6 +130,42 @@ class _PentestBar(Static):
     """
 
 
+class PentestConfirmModal(ModalScreen[bool]):
+    """Authorization gate before PENTEST starts mass deauth."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+
+    DEFAULT_CSS = """
+    PentestConfirmModal { align: center middle; }
+    PentestConfirmModal #dialog {
+        width: 60; height: auto; max-width: 92%;
+        border: thick $error; background: $surface; padding: 1 2;
+    }
+    PentestConfirmModal #title { text-style: bold; color: $error; margin-bottom: 1; }
+    PentestConfirmModal #buttons { height: auto; align: center middle; margin-top: 1; }
+    PentestConfirmModal #buttons Button { margin: 0 1; }
+    """
+
+    def compose(self) -> ComposeResult:
+        from textual.containers import Horizontal, Vertical
+        from textual.widgets import Button, Label, Static
+        with Vertical(id="dialog"):
+            yield Label("PENTEST - Authorized use only", id="title")
+            yield Static(
+                "This aggressively deauths ALL nearby clients and harvests PMKIDs "
+                "until handshakes are captured. Only use on networks you own or "
+                "have written permission to test.")
+            with Horizontal(id="buttons"):
+                yield Button("START PENTEST", "error", id="start")
+                yield Button("Cancel", "primary", id="cancel")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "start")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
+
+
 class _StatusIndicators(Static):
     """One-line live radio / capture / cracker / battery status strip."""
     DEFAULT_CSS = """
@@ -296,6 +332,9 @@ class ScannerView(Screen):
             # 15 FPS in-place value updates and sort refreshes.
             self._refresh_timer = self.set_interval(1 / 15, self.refresh_table)
             self._status_timer = self.set_interval(1.0, self._update_status_indicators)
+            if os.environ.get("WIFIT3_PENTEST") == "1":
+                self.call_after_refresh(
+                    lambda: self.app.push_screen(PentestConfirmModal(), self._on_pentest_confirm))
             self._log_pbc_status()  # Auto-invade is ON by default
             self._log_auto_crack_status_when_changed()
 
@@ -630,38 +669,39 @@ class ScannerView(Screen):
         if self._pentest is not None and not self._pentest.done:
             self._pentest.request_stop()
             self._write_log(treelog.header(
-                "[bold magenta]PENTEST[/bold magenta] stopping…", color="yellow"))
+                "[bold magenta]PENTEST[/bold magenta] stopping...", color="yellow"))
             bar.update(" [bold]p[/] PENTEST: STOPPING")
             bar.set_classes("-on")
             return
         if Campaign.active is not None:
-            self.notify("Another campaign owns the radio; stop it first", severity="warning")
-            return
+            # Don't silently fail when another campaign (e.g. AutoDeauth) holds the radio.
+            Campaign.active.request_stop()
         array = self.app.array
         if array is None:
             self._write_log("[bold red][!] No active interface.[/bold red]")
             return
-        now = time.monotonic()
-        authorized_env = os.environ.get("WIFIT3_PENTEST") == "1"
-        if not authorized_env and now - self._pentest_armed > 6.0:
-            self._pentest_armed = now
-            self._write_log(treelog.header(
-                "[bold magenta]PENTEST[/bold magenta] [yellow]Authorized engagement only[/yellow] "
-                "- press [bold]p[/bold] again within 6s to start mass deauth + PMKID",
-                color="yellow"))
-            bar.update(" [bold]p[/] PENTEST: ARMED (press p to start)")
-            bar.add_class("-on")
+        self.app.push_screen(PentestConfirmModal(), self._on_pentest_confirm)
+
+    def _on_pentest_confirm(self, confirmed: Optional[bool]) -> None:
+        bar = self.query_one(_PentestBar)
+        if not confirmed or self.app.array is None:
+            self._write_log(treelog.leaf("[dim]PENTEST cancelled.[/dim]"))
+            bar.update(" [bold]p[/] PENTEST: OFF")
+            bar.set_classes("-off")
             return
-        self._pentest_armed = 0.0
-        self._pentest = PentestMassCampaign(array, log=self._write_log)
-        bar.update(" [bold magenta]● PENTEST[/bold magenta] starting…")
+        if Campaign.active is not None:
+            Campaign.active.request_stop()
+        self._pentest = PentestMassCampaign(self.app.array, log=self._write_log)
+        bar.update(" [bold magenta]● PENTEST[/bold magenta] starting...")
         bar.set_classes("-on")
         if self._pentest.run(self._write_log):
-            self._pentest_timer = self.set_interval(0.4, self._update_pentest_bar)
+            if self._pentest_timer is None:
+                self._pentest_timer = self.set_interval(0.4, self._update_pentest_bar)
         else:
             self._pentest = None
             bar.update(" [bold]p[/] PENTEST: OFF")
             bar.set_classes("-off")
+            self.notify("Could not start PENTEST (radio busy)", severity="warning")
 
     def _update_pentest_bar(self) -> None:
         bar = self.query_one(_PentestBar)
@@ -675,11 +715,14 @@ class ScannerView(Screen):
             self._pentest = None
             return
         s = p.stats
-        bar.update(
-            f" [bold magenta]● PENTEST[/bold magenta] [p] stop · "
-            f"[green]{s.handshakes}[/green] HS [cyan]{s.pmkids}[/cyan] PMKID "
-            f"· {s.done}/{s.total} AP · TX {s.sent}"
-        )
+        if s.total == 0:
+            bar.update(" [bold magenta]● PENTEST[/bold magenta] [p] stop · waiting for PSK APs...")
+        else:
+            bar.update(
+                f" [bold magenta]● PENTEST[/bold magenta] [p] stop · "
+                f"[green]{s.handshakes}[/green] HS [cyan]{s.pmkids}[/cyan] PMKID "
+                f"· {s.done}/{s.total} AP · TX {s.sent}"
+            )
         bar.set_classes("-on")
 
     def on_unmount(self) -> None:

@@ -279,7 +279,15 @@ class WifiteApp(App):
         self.install_screen(self.focus_view, name="focus")
         
         self.push_screen(self.splash_view)
-        self._device_timer = self.set_interval(0.5, self.device_watch.poll)
+        # Termux:API USB replug recovery (no-op off Termux).
+        self.termux_usb = None
+        try:
+            from usb_watch import TermuxUsbMonitor, termux_available
+            if termux_available():
+                self.termux_usb = TermuxUsbMonitor(self)
+        except Exception:
+            self.termux_usb = None
+        self._device_timer = self.set_interval(0.5, self._poll_devices)
         self.set_interval(2.0, self._poll_jobs)
         self.set_interval(1 / 15, self._poll_ap_events)
         self.call_after_refresh(self.device_watch.poll)
@@ -305,6 +313,12 @@ class WifiteApp(App):
                 self.vault.ap_state(bssid)
         if self.is_running:
             self.call_from_thread(self._refresh_vault_table)
+
+    async def _poll_devices(self) -> None:
+        """One 0.5 s tick: enumerate devices and auto-recover a replugged Termux USB card."""
+        await self.device_watch.poll()
+        if self.termux_usb is not None:
+            await asyncio.to_thread(self.termux_usb.poll)
 
     def _quit_on_termination_signals(self) -> None:
         if sys.platform == "win32":
@@ -519,6 +533,11 @@ class WifiteApp(App):
 
     def _on_usb_fatal(self, err: WifiteFatalError) -> None:
         """The bus scan hit an unrecoverable backend error: stop watching + show the Quit-only modal."""
+        if getattr(self, "termux_usb", None) is not None:
+            # On Termux the grant dies on unplug; TermuxUsbMonitor re-requests it on replug.
+            self.notify("USB adapter grant lost - waiting for Termux:API reconnection...",
+                        title="Termux USB", severity="warning")
+            return
         if self._device_timer is not None:
             self._device_timer.stop()
         self.push_screen(FatalErrorModal(err))

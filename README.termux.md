@@ -234,3 +234,16 @@ Only audit networks you own or have written permission to test.
 - **Hashcat rule files** (`wordlists/rules/`): `best66.rule`, `leetspeak.rule`,
   `specific.rule`, `rockyou-30000.rule`, `generated2.rule`, `dive.rule`, etc.;
   `src/wifit3/crack/rules.py` implements the compatible subset in Python.
+
+## USB auto-reconnect (Termux:API)
+`termux/usb_watch.py` polls `termux-usb -l` every 0.5 s alongside the device watch.
+If the adapter is unplugged and replugged (or Android revokes the USB grant), it
+requests a fresh grant through `termux-usb -r -e termux/usb_grant_holder.sh`, dups
+the fd into the running app, reinstalls the `usb_patch` backend, and clears the
+adapter-lost modal automatically - no restart needed.
+
+## PENTEST authorization
+Pressing `p` opens an explicit authorization modal (START PENTEST / Cancel) before
+mass deauth begins; press `p` while running to stop. `./w.sh --pentest` opens the
+same modal on startup. On a single card the engine round-robins channel batches
+rebuilt from the live AP list, so APs discovered mid-run join automatically.

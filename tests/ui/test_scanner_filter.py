@@ -160,14 +160,18 @@ async def test_capital_p_opens_the_power_dropdown():
 
 
 @pytest.mark.asyncio
-async def test_p_arms_pentest_toggle():
+async def test_p_opens_pentest_authorization_modal(mocker):
+    from wifit3.ui.screens.scanner import PentestConfirmModal
     app = _ScannerHost(_FakeArray([], [1, 6, 11]))
+    run = mocker.patch("wifit3.ui.screens.scanner.PentestMassCampaign.run", return_value=True)
     async with app.run_test(size=(50, 24)) as pilot:
         await pilot.pause(0)
         await pilot.press("p")
         await pilot.pause(0)
-        bar = app.screen.query_one("_PentestBar")
-        assert "ARMED" in str(bar.render())
+        assert isinstance(app.screen, PentestConfirmModal)
+        assert run.call_count == 0
+        await pilot.press("escape")
+        await pilot.pause(0)
         assert app.screen._pentest is None
 
 
