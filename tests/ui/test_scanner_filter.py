@@ -173,6 +173,13 @@ async def test_p_opens_pentest_authorization_modal(mocker):
         await pilot.press("escape")
         await pilot.pause(0)
         assert app.screen._pentest is None
+        # Clicking START must resolve Button.Pressed annotations and start the campaign.
+        await pilot.press("p")
+        await pilot.pause(0)
+        await pilot.click("#start")
+        await pilot.pause(0)
+        assert run.call_count == 1
+        assert app.screen._pentest is not None
 
 
 @pytest.mark.asyncio

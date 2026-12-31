@@ -9,7 +9,8 @@ from textual.reactive import Reactive
 from textual.css.query import NoMatches
 from textual.screen import ModalScreen, Screen
 from textual.timer import Timer
-from textual.widgets import Footer, Header, RichLog, Static
+from textual.containers import Horizontal, Vertical
+from textual.widgets import Button, Footer, Header, Label, RichLog, Static
 from textual.widgets._header import HeaderClock, HeaderIcon, HeaderTitle
 from rich.markup import escape
 from rich.text import Text
@@ -147,8 +148,6 @@ class PentestConfirmModal(ModalScreen[bool]):
     """
 
     def compose(self) -> ComposeResult:
-        from textual.containers import Horizontal, Vertical
-        from textual.widgets import Button, Label, Static
         with Vertical(id="dialog"):
             yield Label("PENTEST - Authorized use only", id="title")
             yield Static(
