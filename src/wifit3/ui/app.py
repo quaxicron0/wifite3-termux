@@ -283,7 +283,8 @@ class WifiteApp(App):
         self.termux_usb = None
         try:
             from usb_watch import TermuxUsbMonitor, termux_available
-            if termux_available():
+            # Only activate auto-recovery when this app actually owns a Termux:API USB grant.
+            if termux_available() and os.environ.get("WIFIT3_USB_NODE"):
                 self.termux_usb = TermuxUsbMonitor(self)
         except Exception:
             self.termux_usb = None
