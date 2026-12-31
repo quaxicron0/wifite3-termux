@@ -24,9 +24,10 @@ from wifit3.campaigns.campaign import Campaign
 from wifit3.campaigns.pentest import PentestMassCampaign
 from wifit3.campaigns.pin import EMPTY_PIN_LABEL
 from wifit3.persist.config import Config
-from wifit3.models import AccessPoint
-from wifit3.models.jobs import JobState
+from wifit3.models import AccessPoint, CaptureType, PersistedCapture
+from wifit3.models.jobs import ToolName, ToolStatus, JobState
 from wifit3.crack.handshake import pmkid_crackable
+from wifit3.crack.hc22000_format import read_hc22000
 from wifit3.ui.vault.global_tracker import GlobalJobTracker
 from wifit3.watchers.ap_watcher import (
     ApDecloaked, HandshakeCaptured, PbcWindowOpened, PmkidCaptured, UncrackableHandshakeSeen,
@@ -129,6 +130,20 @@ class _PentestBar(Static):
     """
 
 
+class _StatusIndicators(Static):
+    """One-line live radio / capture / cracker / battery status strip."""
+    DEFAULT_CSS = """
+    _StatusIndicators {
+        height: 1;
+        width: 100%;
+        background: $background;
+        color: $text-muted;
+        content-align: left middle;
+        padding: 0 1;
+    }
+    """
+
+
 class _ScannerHeader(Header):
     """Header whose right slot shows the hopped channel(s) in place of the clock."""
 
@@ -208,6 +223,7 @@ class ScannerView(Screen):
         Binding("n", "set_nickname", "Nickname", show=True),
         Binding("l", "toggle_log", "Toggle Log", show=False),
         Binding("w", "wps_pbc_mode", "WPS PBC", show=False),
+        Binding("k", "crack_all", "Crack All", show=True),
         Binding("home", "scroll_home", "Top", show=False, priority=True),
         Binding("end", "scroll_end", "Bottom", show=False, priority=True),
         Binding("g", "scroll_home", "Top", show=False, priority=True),
@@ -235,12 +251,14 @@ class ScannerView(Screen):
         self._pentest: Optional[PentestMassCampaign] = None
         self._pentest_armed: float = 0.0
         self._pentest_timer: Optional[Timer] = None
+        self._status_timer: Optional[Timer] = None
 
     # ----- Compose / mount ---------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield _ScannerHeader()
         yield _PentestBar(" [bold]p[/] PENTEST: OFF", classes="-off")
+        yield _StatusIndicators(" initializing…")
         yield _ChannelBar()
         array = self.app.array
         supported = list(array.supported_channels) if array else []
@@ -277,8 +295,61 @@ class ScannerView(Screen):
         if array:
             # 15 FPS in-place value updates and sort refreshes.
             self._refresh_timer = self.set_interval(1 / 15, self.refresh_table)
+            self._status_timer = self.set_interval(1.0, self._update_status_indicators)
             self._log_pbc_status()  # Auto-invade is ON by default
             self._log_auto_crack_status_when_changed()
+
+    @staticmethod
+    def _device_health() -> str:
+        """Best-effort battery + temperature on Android/Termux; empty when unavailable."""
+        parts = []
+        try:
+            cap = Path("/sys/class/power_supply/battery/capacity").read_text().strip()
+            if cap.isdigit():
+                parts.append(f"BAT {cap}%")
+        except OSError:
+            pass
+        try:
+            import glob
+            temps = []
+            for p in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+                try:
+                    t = int(Path(p).read_text().strip()) / 1000.0
+                    if 20 <= t <= 90:
+                        temps.append(t)
+                except (OSError, ValueError):
+                    pass
+            if temps:
+                parts.append(f"{max(temps):.0f}C")
+        except OSError:
+            pass
+        return " · ".join(parts)
+
+    def _update_status_indicators(self) -> None:
+        try:
+            bar = self.query_one(_StatusIndicators)
+        except NoMatches:
+            return
+        array = self.app.array
+        cards = len(array.members) if array else 0
+        channels = ",".join(str(m.current_channel) for m in array.members if m.current_channel) if array else "-"
+        clients = len(array.clients) if array else 0
+        aps = len(array.access_points) if array else 0
+        vault = self.app.vault
+        caps = len(vault.all_captures())
+        jobs = [j for j in getattr(self.app, "active_jobs", []) if j.status == ToolStatus.RUNNING]
+        crack = ""
+        if jobs:
+            j = jobs[0]
+            crack = f" · [cyan]{escape(j.display_name)} {escape(j.progress_msg)}[/cyan]"
+        health = self._device_health()
+        health_part = f" · {health}" if health and self.size.width >= 68 else ""
+        if self.size.width < 54:
+            text = f" CH:{channels} AP:{aps} CL:{clients} CAP:{caps}{crack}"
+        else:
+            text = (f" [bold]{cards}[/] card · CH:{channels} · AP:{aps} "
+                    f"· CL:{clients} · CAP:{caps}{crack}{health_part}")
+        bar.update(text)
 
     async def on_screen_resume(self) -> None:
         # Restart channel hopper
@@ -612,6 +683,10 @@ class ScannerView(Screen):
         bar.set_classes("-on")
 
     def on_unmount(self) -> None:
+        if self._status_timer is not None:
+            self._status_timer.stop()
+        if self._pentest_timer is not None:
+            self._pentest_timer.stop()
         if self._pentest is not None and not self._pentest.done:
             self._pentest.request_stop()
 
@@ -701,6 +776,41 @@ class ScannerView(Screen):
         if ap is None:
             return
         self.app.push_screen(NicknameModal(ap.ssid, ap.bssid))
+
+    def action_crack_all(self) -> None:
+        """One staged CPU crack job for ALL uncracked captures: small + SSID rules
+        across every AP first, then medium and big wordlists for whatever remains."""
+        from pathlib import Path as _Path
+        lines: list[str] = []
+        seen: set[str] = set()
+        count = 0
+        for capture in self.app.vault.all_captures():
+            if self.app.vault.ap_state(capture.bssid).status is PasswordStatus.CURRENT:
+                continue
+            try:
+                _, raw = read_hc22000(capture.path)
+            except (OSError, ValueError):
+                continue
+            fresh = [line for line in raw if line not in seen]
+            if fresh:
+                seen.update(fresh)
+                lines.extend(fresh)
+                count += 1
+        if not lines:
+            self.notify("No uncracked captures to crack", severity="warning")
+            return
+        aggregate = PersistedCapture(
+            type=CaptureType.PMKID, timestamp=int(time.time()),
+            path=str(_Path(Config.captures_dir) / "all-aps"),
+            bssid="", ssid=f"All APs ({count})")
+        config = {"default_passwords": True, "ap_ssid_passwords": True,
+                  "probed_ssid_passwords": True, "staged_wordlists": True}
+        job_id = self.app.vault.manager.submit_job(ToolName.CPU_CRACK, aggregate, config, lines)
+        self._write_log(treelog.header(
+            f"[bold cyan]Staged crack[/bold cyan] queued for [bold]{count}[/bold] AP(s) "
+            f"({len(lines)} hashlines) [dim](small + SSID rules -> medium -> big)[/dim]",
+            color="cyan"))
+        self.notify(f"Queued job: {job_id}")
 
     def action_focus_filter(self) -> None:
         self.query_one(FilterBar).focus_text()

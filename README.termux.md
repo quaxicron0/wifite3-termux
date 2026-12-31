@@ -207,3 +207,30 @@ driver fixes, the phone layout and the PIN 8 tool live in this repository.
 Licensed under the **GNU General Public License v2.0** — see [`LICENSE`](LICENSE).
 
 Only audit networks you own or have written permission to test.
+
+---
+
+## Additions in this fork (v0.9.1-based)
+
+- **`~/w.sh`** — keyboard-aware launcher: reads `/dev/tty` via `stty size`, exports exact
+  `COLUMNS`/`LINES` so the TUI never clips corners when the soft keyboard opens.
+  Options: `--size COLSxROWS`, `--print`, `--pentest`.
+- **`p` PENTEST (main scanner)** — live round-robin channel-batched rough deauth for ALL
+  nearby PSK APs, with PMKID fallback for clientless APs; rebuilds the AP list every round
+  so new APs/channels join automatically. Two-press authorized-use guard, `p` again stops.
+  Power filter moved to `P`.
+- **`k` Crack All** — one staged CPU crack job for ALL uncracked captures: small common
+  list + SSID split/rule candidates across every AP first, then medium and big wordlists
+  for whatever remains.
+- **Live status strip** — card/channel/AP/client/capture counts, active crack rate + cores
+  + ETA, and battery/temperature on Android.
+- **Smarter SSID rules** — splits `Joe Doe` into `joe`, `doe`, `joedoe`, `joe_doe`, `doe_joe`
+  etc. with suffixes/numbers and 58 hashcat `best66` mangling rules.
+- **Multi-core cracking** — `CpuCrackTool` and `PinCrackTool` use all big + LITTLE + prime
+  cores with dynamic work claiming and `hashlib.pbkdf2_hmac` (GIL-free).
+- **Staged wordlists** (`wordlists/`, gitignored): `wpa-top4800.txt`,
+  `probable-top12000.txt`, `pwdb-top100k.txt`, `pwdb-top1m.txt`, `rockyou.txt.gz`
+  (plain or gzipped), appended in order at the end of the crack queue.
+- **Hashcat rule files** (`wordlists/rules/`): `best66.rule`, `leetspeak.rule`,
+  `specific.rule`, `rockyou-30000.rule`, `generated2.rule`, `dive.rule`, etc.;
+  `src/wifit3/crack/rules.py` implements the compatible subset in Python.

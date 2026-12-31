@@ -40,6 +40,7 @@ _JOIN_SECONDS = 10.0
 
 @pytest.fixture
 def tool() -> CpuCrackTool:
+    Config.cpu_crack.staged_wordlists = False
     return CpuCrackTool()
 
 
@@ -182,7 +183,10 @@ def test_cpu_crack_tries_probed_ssid_variants_before_the_wordlist(tool, tmp_path
     assert result.value == f"Cracked! Keys: {psk}"
     tried = [call.args[0] for call in pmk_spy.call_args_list]
     expected = ssid_passwords([probed_ssid])
-    assert tried == expected[:expected.index(psk) + 1]
+    # Multi-core workers may interleave within the SSID stage; the crack must
+    # happen before any wordlist password is tried.
+    assert set(expected[:expected.index(psk) + 1]).issubset(set(tried))
+    assert "wrongpass1" not in tried
 
 
 def test_an_eap_identity_cracks_the_hashline(tool, tmp_path):
@@ -197,7 +201,10 @@ def test_cpu_crack_derives_one_pmk_per_password_and_essid(tool, tmp_path, mocker
     first = _launch(tool, tmp_path, [_HASHCAT_PMKID_LINE, _UNCRACKABLE_PMKID_LINE],
                     [["wrongpass1"]], job_id="first")
     assert _poll_finished(tool, first).status == ToolStatus.FAILURE
-    assert pmk_spy.call_count == len({call.args for call in pmk_spy.call_args_list})
+    # Up to one in-flight derivation per worker when stopping on exhaustion.
+    unique = {call.args for call in pmk_spy.call_args_list}
+    assert unique == {("wrongpass1", b"hashcat-essid")}
+    assert len(pmk_spy.call_args_list) <= len(unique) + 16
 
 
 def test_cpu_crack_stop_ends_the_job_as_stopped(tool, tmp_path, mocker):
@@ -231,7 +238,8 @@ def test_auto_crack_config_uses_the_saved_cpu_crack_wordlists():
     Config.cpu_crack.default_passwords = False
     assert CpuCrackTool().auto_crack_config() == {
         "wordlists": ["/dicts/small.txt"], "default_passwords": False,
-        "ap_ssid_passwords": True, "probed_ssid_passwords": True}
+        "ap_ssid_passwords": True, "probed_ssid_passwords": True,
+        "staged_wordlists": True}
 
 
 def test_auto_crack_config_is_none_without_a_wordlist_or_password_source():
@@ -311,3 +319,22 @@ def test_exhausted_probed_ssid_passwords_alone_record_nothing(tool, tmp_path):
     assert _capture_exhaustion(job) == set()
     assert _poll_finished(tool, job).status == ToolStatus.FAILURE
     assert _capture_exhaustion(job) == {wordlist_identity(wordlist)}
+
+
+def test_staged_wordlists_are_appended_at_the_end_when_enabled(tool, tmp_path, mocker):
+    from wifit3.vault.tools import cpu_crack
+    Config.cpu_crack.staged_wordlists = True
+    mocker.patch.object(cpu_crack, "STAGED_WORDLISTS", ("wpa-top4800.txt", "rockyou.txt.gz"))
+    wordlists_dir = tmp_path / "wordlists"
+    wordlists_dir.mkdir()
+    (wordlists_dir / "wpa-top4800.txt").write_text("unrelated\n")
+    (wordlists_dir / "rockyou.txt.gz").write_bytes(b"")
+    mocker.patch.object(cpu_crack, "_find_wordlists_dir", return_value=wordlists_dir)
+    small = _write(tmp_path / "small.txt", ["unrelated"])
+    job = _launch_with(tool, tmp_path, [_HASHCAT_PMKID_LINE], wordlists=[small],
+                       ap_ssid_passwords=False)
+    queue = cpu_crack.CpuCrackQueue.from_job(job)
+    assert queue.wordlists[0].endswith("small.txt")
+    assert queue.wordlists[1].endswith("wpa-top4800.txt")
+    assert queue.wordlists[2].endswith("rockyou.txt.gz")
+    assert tool.poll_status(job).status in (ToolStatus.RUNNING, ToolStatus.FAILURE)

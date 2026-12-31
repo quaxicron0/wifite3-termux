@@ -2,11 +2,15 @@
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+import re
+
 from wifit3.crack.default_psks import default_psks
+from wifit3.crack.rules import apply_rules, load_rules
 from wifit3.dot11.wpa import is_valid_psk, psk_bytes
 
 DEFAULT_PASSWORDS_PATH = Path(__file__).parent / "assets" / "default_passwords.txt"
-SSID_VARIANTS_VERSION = 2
+BEST66_RULES_PATH = Path(__file__).parent / "assets" / "best66.rule"
+SSID_VARIANTS_VERSION = 3
 
 # ssid_passwords() fans each probed SSID out to 3 cases x (1 + len(_SSID_SUFFIXES)) = up to 15
 # passwords, each one PBKDF2 (~2 ms on a Pi core), and caps the total.
@@ -44,8 +48,62 @@ def _with_number(base: str, number: int) -> str:
     return base + str(number).zfill(min(8 - len(psk_bytes(base)), _MAX_NUMBER_DIGITS))
 
 
+def _ssid_tokens(ssid: str) -> list[str]:
+    """Split an SSID into meaningful words: spaces, punctuation, camelCase, digit boundaries.
+
+    ``Joe Doe`` -> ``joe``, ``doe``; ``JoeDoe2026`` -> ``joe``, ``doe``, ``2026``.
+    """
+    spaced = re.sub(r"(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])",
+                    " ", ssid)
+    tokens = [t for t in re.split(r"[^A-Za-z0-9]+", spaced) if len(t) >= 2]
+    return list(dict.fromkeys(t.lower() for t in tokens))
+
+
+def _split_word_bases(ssid: str) -> list[str]:
+    """Word pieces from an SSID, each alone, in both orders, and joined with separators."""
+    tokens = _ssid_tokens(ssid)
+    if not tokens:
+        return []
+    bases: list[str] = []
+    seps = ("", "_", "-", ".", "@")
+    for tok in tokens:
+        bases.extend((tok, tok.capitalize(), tok.upper()))
+    for i, a in enumerate(tokens):
+        for b in tokens[i + 1:]:
+            for sep in seps:
+                bases.extend((
+                    a + sep + b,
+                    a.capitalize() + sep + b.capitalize(),
+                    b + sep + a,
+                ))
+    joined = {t: sep.join(tokens) for sep in seps for t in [sep.join(tokens)]}
+    for value in joined:
+        bases.extend((value, value.capitalize(), value.upper()))
+    return list(dict.fromkeys(bases))
+
+
+def _split_and_rule_variants(ssid: str) -> list[str]:
+    """Smart split + hashcat best66 rules over SSID word pieces (e.g. 'Joe Doe')."""
+    bases = _split_word_bases(ssid)
+    if not bases:
+        return []
+    candidates: list[str] = []
+    # Each word/pair with common suffixes and small numeric tails.
+    for base in bases[:120]:
+        candidates.append(base)
+        for suffix in _SSID_SUFFIXES + _COMMON_SSID_SUFFIXES[:8] + _RECENT_YEAR_SUFFIXES:
+            candidates.append(base + suffix)
+        for number in range(0, 100):
+            candidates.append(_with_number(base, number))
+    # Hashcat best66-style mangling of the split word bases.
+    rules = load_rules(BEST66_RULES_PATH)
+    candidates.extend(apply_rules(bases[:40], rules))
+    return list(dict.fromkeys(candidates))
+
+
 def ssid_variants(ssid: str) -> list[str]:
-    """Passwords built from one SSID: its cases, suffixes, leetspeak and numbers 0-9999."""
+    """Passwords built from one SSID: its cases, suffixes, leetspeak and numbers 0-9999,
+    plus split-word (``joe doe`` -> ``joe``/``doe``/``joedoe``) and best66 rule variants."""
     bases = list(dict.fromkeys((ssid, ssid.lower(), ssid.upper())))
     candidates: list[str] = list(bases)
     for base in bases:
@@ -66,6 +124,7 @@ def ssid_variants(ssid: str) -> list[str]:
     for number in range(10_000):
         for base in bases:
             candidates.append(_with_number(base, number))
+    candidates.extend(_split_and_rule_variants(ssid))
     return [psk for psk in dict.fromkeys(candidates) if is_valid_psk(psk)]
 
 
@@ -118,7 +177,10 @@ def eap_identity_passwords(identities: Iterable[str]) -> list[str]:
 
 
 def read_passwords(path: Path) -> Iterator[str]:
-    with path.open(encoding="utf-8", errors="ignore") as wordlist:
+    """Stream a plain or gzip-compressed wordlist (``.gz``), yielding valid PSKs."""
+    import gzip
+    opener = gzip.open if str(path).lower().endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8", errors="ignore") as wordlist:
         for line in wordlist:
             psk = line.rstrip("\r\n")
             if is_valid_psk(psk):

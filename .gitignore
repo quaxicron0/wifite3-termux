@@ -59,3 +59,4 @@ scripts/wps/lab_results.jsonl
 # pcap2hashcat output (real BSSIDs); rename .hc51200 when hashcat assigns the H2E mode number
 *.hc49800
 *.hc51200
+wordlists/

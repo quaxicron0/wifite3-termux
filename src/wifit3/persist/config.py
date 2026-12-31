@@ -25,6 +25,7 @@ class CpuCrackSettings:
     default_passwords: bool = True
     ap_ssid_passwords: bool = True
     probed_ssid_passwords: bool = True
+    staged_wordlists: bool = True     # small -> medium -> big auto stages at the end
 
 
 @dataclass

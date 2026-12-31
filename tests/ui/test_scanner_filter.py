@@ -237,3 +237,14 @@ async def test_filtered_ap_is_evicted_after_it_expires():
         assert open_ap.bssid not in scanner.ap_cache
 
 
+
+
+@pytest.mark.asyncio
+async def test_status_indicators_show_radio_and_capture_counts():
+    from wifit3.ui.screens.scanner import _StatusIndicators
+    app = _ScannerHost(_FakeArray([], [1, 6, 11]))
+    async with app.run_test(size=(50, 24)) as pilot:
+        await pilot.pause(0)
+        app.screen._update_status_indicators()
+        text = str(app.screen.query_one(_StatusIndicators).render())
+        assert "CH:" in text and "AP:" in text and "CAP:" in text

@@ -622,6 +622,7 @@ def _submitted(call) -> tuple:
 def _auto_crack_call(capture, extra_passwords: list[str] | None = None) -> tuple:
     return (("cpu_crack", capture, {"wordlists": [], "default_passwords": True,
                                     "ap_ssid_passwords": True, "probed_ssid_passwords": True,
+                                    "staged_wordlists": True,
                                     "extra_passwords": extra_passwords or [], "eap_identities": []}),
             {"auto_crack": True, "hashlines": _uncracked(capture)})
 

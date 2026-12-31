@@ -1,4 +1,5 @@
 import logging
+import os
 import threading
 from itertools import islice
 from dataclasses import dataclass, field, replace
@@ -22,6 +23,45 @@ from wifit3.vault.tools.cracker import (CrackerTool, SsidPasswordsQueue,
 
 logger = logging.getLogger(__name__)
 
+_WORKERS = max(1, min(os.cpu_count() or 1, 16))  # all big + LITTLE + prime cores
+
+
+def _find_wordlists_dir() -> Path:
+    """Locate the downloaded wordlists/ directory from the package location."""
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / "wordlists"
+        if (candidate / "wpa-top4800.txt").is_file():
+            return candidate
+    return Path("wordlists")
+
+
+# Small -> medium -> big staged fallback; appended at the END of the queue so all
+# fast sources (default passwords, SSID rules, user lists) run on every AP first.
+STAGED_WORDLISTS = (
+    "wpa-top4800.txt",       # 4.8k WPA-likely
+    "probable-top12000.txt", # 12.6k probable
+    "pwdb-top100k.txt",      # 100k common
+    "pwdb-top1m.txt",        # 1M common
+    "rockyou.txt.gz",        # 1.6M rockyou (gzipped)
+)
+
+
+class _ThreadGroup:
+    """Join/is_alive facade so callers can treat N worker threads as one."""
+
+    def __init__(self, threads: list[threading.Thread]) -> None:
+        self.threads = threads
+
+    def join(self, timeout: float | None = None) -> None:
+        import time
+        deadline = None if timeout is None else time.monotonic() + timeout
+        for t in self.threads:
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            t.join(remaining)
+
+    def is_alive(self) -> bool:
+        return any(t.is_alive() for t in self.threads)
+
 
 @dataclass
 class CpuCrackQueue(SsidPasswordsQueue):
@@ -42,7 +82,10 @@ class _WordlistRun:
     error: Optional[str] = None
     stop_requested: threading.Event = field(default_factory=threading.Event)
     unpaused: threading.Event = field(default_factory=threading.Event)
-    thread: threading.Thread = field(init=False)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    started: float = field(default_factory=lambda: __import__("time").monotonic())
+    thread: _ThreadGroup = field(init=False)
+    threads: list[threading.Thread] = field(default_factory=list)
 
     def request_stop(self) -> None:
         self.stop_requested.set()
@@ -87,7 +130,8 @@ class CpuCrackTool(CrackerTool[CpuCrackQueue]):
         return {"wordlists": list(settings.wordlists),
                 "default_passwords": settings.default_passwords,
                 "ap_ssid_passwords": settings.ap_ssid_passwords,
-                "probed_ssid_passwords": settings.probed_ssid_passwords}
+                "probed_ssid_passwords": settings.probed_ssid_passwords,
+                "staged_wordlists": settings.staged_wordlists}
 
     def launch(self, job: JobState, capture: PersistedCapture) -> None:
         requested = job.config.get("wordlists") or []
@@ -96,6 +140,13 @@ class CpuCrackTool(CrackerTool[CpuCrackQueue]):
             raise ValueError(f"Wordlist not found: {', '.join(requested)}")
         if job.config.get("default_passwords"):
             wordlists.insert(0, str(DEFAULT_PASSWORDS_PATH.resolve()))
+        if (job.config.get("staged_wordlists", True)
+                and Config.cpu_crack.staged_wordlists):
+            base = _find_wordlists_dir()
+            for name in STAGED_WORDLISTS:
+                path = base / name
+                if path.is_file():
+                    wordlists.append(str(path.resolve()))
         wordlists = list(dict.fromkeys(wordlists))
         require_hashlines(job.hashlines_path)
         queue = CpuCrackQueue(wordlists=wordlists, ssid=capture.ssid or "", bssid=capture.bssid,
@@ -123,12 +174,18 @@ class CpuCrackTool(CrackerTool[CpuCrackQueue]):
             passwords_total=queue.passwords_total)
         if not paused:
             run.unpaused.set()
-        run.thread = threading.Thread(target=self._crack, args=(run,), daemon=True,
-                                      name=f"cpu_crack {queue.label}")
+        # One worker per CPU core; hashlib.pbkdf2_hmac releases the GIL so all
+        # big/LITTLE/prime cores work in parallel on a shared password stream.
+        workers = max(1, min(_WORKERS, 16))
+        run.threads = [threading.Thread(target=self._crack, args=(run,), daemon=True,
+                                        name=f"cpu_crack-{i} {queue.label}")
+                       for i in range(workers)]
+        run.thread = _ThreadGroup(run.threads)
         self._runs[job.job_id] = run
         queue.write_to(job)
-        run.thread.start()
-        logger.info(f"cpu_crack running for {queue.label}")
+        for t in run.threads:
+            t.start()
+        logger.info(f"cpu_crack running for {queue.label} ({workers} cores)")
 
     def _crack(self, run: _WordlistRun) -> None:
         try:
@@ -136,39 +193,87 @@ class CpuCrackTool(CrackerTool[CpuCrackQueue]):
             if run.stop_requested.is_set():
                 return
             if not run.passwords_total:
-                run.passwords_total = sum(1 for _ in self._passwords(run))
-            for psk in islice(self._passwords(run), run.passwords_tried, None):
+                total = sum(1 for _ in self._passwords(run))
+                with run.lock:
+                    run.passwords_total = total
+            stream = islice(self._passwords(run), run.passwords_tried, None)
+            while not run.stop_requested.is_set():
                 run.unpaused.wait()
                 if run.stop_requested.is_set():
                     return
-                if self._remove_cracked_lines(psk, run.lines_by_essid):
-                    run.keys.append(psk)
-                    if not run.lines_by_essid:
+                with run.lock:
+                    psk = next(stream, None)
+                    if psk is None:
+                        run.exhausted = True
                         return
-                run.passwords_tried += 1
-            run.exhausted = True
+                if self._remove_cracked_lines(psk, run.lines_by_essid, run.lock):
+                    with run.lock:
+                        run.keys.append(psk)
+                        if not run.lines_by_essid:
+                            run.stop_requested.set()
+                            return
+                with run.lock:
+                    run.passwords_tried += 1
         except Exception as exc:
             logger.exception(f"cpu_crack failed on {run.wordlist or 'SSID passwords'}")
             run.error = str(exc)
+            run.stop_requested.set()
+
+    @staticmethod
+    def _progress_msg(state: str, percent: float, run: Optional[_WordlistRun] = None,
+                      cores: int = _WORKERS) -> str:
+        msg = f"{state} ({percent:.1f}%)"
+        if run is not None:
+            import time
+            rate = run.passwords_tried / max(time.monotonic() - run.started, 1e-6)
+            if rate >= 1000:
+                msg += f" · {rate / 1000:.1f}k/s"
+            elif rate > 0:
+                msg += f" · {rate:.0f}/s"
+            msg += f" · {min(cores, len(run.threads) or cores)}c"
+            if rate > 0 and run.passwords_total > run.passwords_tried:
+                eta = (run.passwords_total - run.passwords_tried) / rate
+                msg += f" · ETA {eta / 3600:.1f}h" if eta >= 3600 else f" · ETA {eta / 60:.1f}m"
+        return msg
 
     @staticmethod
     def _passwords(run: _WordlistRun) -> Iterator[str]:
         return read_passwords(run.wordlist) if run.wordlist is not None else iter(run.ssid_passwords)
 
     @staticmethod
-    def _remove_cracked_lines(psk: str, lines_by_essid: dict[bytes, list[Hc22000Line]]) -> bool:
+    def _remove_cracked_lines(psk: str, lines_by_essid: dict[bytes, list[Hc22000Line]],
+                              lock: Optional[threading.Lock] = None) -> bool:
         """Drop the lines ``psk`` cracks (and any ESSID left with none); whether it cracked one."""
-        cracked_any = False
-        for essid, lines in list(lines_by_essid.items()):
+        if lock is not None:
+            with lock:
+                snapshot = list(lines_by_essid.items())
+        else:
+            snapshot = list(lines_by_essid.items())
+        # PBKDF2 runs outside the lock so the other cores aren't serialized.
+        changes: list[tuple[bytes, list[Hc22000Line]]] = []
+        for essid, lines in snapshot:
             pmk = wpa.derive_pmk(psk, essid)
             uncracked = [line for line in lines if not wpa_psk.pmk_matches(pmk, line)]
             if len(uncracked) < len(lines):
-                cracked_any = True
+                changes.append((essid, uncracked))
+        if not changes:
+            return False
+        if lock is not None:
+            with lock:
+                for essid, uncracked in changes:
+                    if essid not in lines_by_essid:
+                        continue
+                    if uncracked:
+                        lines_by_essid[essid] = uncracked
+                    else:
+                        del lines_by_essid[essid]
+        else:
+            for essid, uncracked in changes:
                 if uncracked:
                     lines_by_essid[essid] = uncracked
                 else:
                     del lines_by_essid[essid]
-        return cracked_any
+        return True
 
     def poll_status(self, job: JobState, assume_dead: bool = False) -> ToolResult:
         queue = CpuCrackQueue.from_job(job)
@@ -181,7 +286,8 @@ class CpuCrackTool(CrackerTool[CpuCrackQueue]):
             queue.write_to(job)
             percent = run.passwords_tried / run.passwords_total * 100 if run.passwords_total else 0.0
             state = "Running" if run.unpaused.is_set() else "Paused"
-            return replace(self._running(self._progress_msg(state, percent), percent, queue), keys=keys)
+            return replace(self._running(
+                self._progress_msg(state, percent, run=run), percent, queue), keys=keys)
 
         if run is None and not assume_dead and not queue.stopped:
             wordlist = queue.current
