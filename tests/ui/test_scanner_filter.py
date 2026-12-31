@@ -149,14 +149,26 @@ async def test_phone_width_fits_the_filter_bar_without_horizontal_scrolling():
 
 
 @pytest.mark.asyncio
-async def test_p_opens_the_power_dropdown():
+async def test_capital_p_opens_the_power_dropdown():
     app = _ScannerHost(_FakeArray([], [1, 6, 11]))
     async with app.run_test(size=(120, 24)) as pilot:
         await pilot.pause(0)
-        await pilot.press("p")
+        await pilot.press("P")
         await pilot.pause(0)
         power = app.screen.query_one("#filter-power", Select)
         assert power.has_focus_within and power.expanded
+
+
+@pytest.mark.asyncio
+async def test_p_arms_pentest_toggle():
+    app = _ScannerHost(_FakeArray([], [1, 6, 11]))
+    async with app.run_test(size=(50, 24)) as pilot:
+        await pilot.pause(0)
+        await pilot.press("p")
+        await pilot.pause(0)
+        bar = app.screen.query_one("_PentestBar")
+        assert "ARMED" in str(bar.render())
+        assert app.screen._pentest is None
 
 
 @pytest.mark.asyncio

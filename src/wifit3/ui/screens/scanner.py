@@ -17,7 +17,11 @@ from rich.text import Text
 from ..ap_table import APTable, APRow, COLUMN_KEYS
 from ..selectable_rich_log import SelectableRichLog
 
+import os
+
 from wifit3.campaigns import treelog
+from wifit3.campaigns.campaign import Campaign
+from wifit3.campaigns.pentest import PentestMassCampaign
 from wifit3.campaigns.pin import EMPTY_PIN_LABEL
 from wifit3.persist.config import Config
 from wifit3.models import AccessPoint
@@ -106,6 +110,25 @@ class _ChannelBar(Static):
     """
 
 
+class _PentestBar(Static):
+    """Top-of-screen PENTEST toggle/status row."""
+    DEFAULT_CSS = """
+    _PentestBar {
+        height: 1;
+        width: 100%;
+        background: $panel;
+        color: $text-muted;
+        content-align: left middle;
+        padding: 0 1;
+    }
+    _PentestBar.-on {
+        background: $error-darken-2;
+        color: $text;
+        text-style: bold;
+    }
+    """
+
+
 class _ScannerHeader(Header):
     """Header whose right slot shows the hopped channel(s) in place of the clock."""
 
@@ -178,7 +201,8 @@ class ScannerView(Screen):
         Binding("e", "focus_encryption", "Encryption", show=True),
         Binding("f", "focus_filter", "Filter", show=True),
         Binding("/", "focus_filter", "Filter", show=False),
-        Binding("p", "focus_power", "Power", show=True),
+        Binding("p", "toggle_pentest", "Pentest", show=True),
+        Binding("P", "focus_power", "Power", show=True),
         Binding("s", "cycle_sort", "Sort Col", show=True),
         Binding("o", "toggle_sort_dir", "Sort Order", show=True),
         Binding("n", "set_nickname", "Nickname", show=True),
@@ -208,11 +232,15 @@ class ScannerView(Screen):
         # Per-BSSID (signature, row): an unchanged AP reuses its row object.
         self._row_cache: Dict[str, tuple] = {}
         self._logged_auto_crack: Optional[bool] = None
+        self._pentest: Optional[PentestMassCampaign] = None
+        self._pentest_armed: float = 0.0
+        self._pentest_timer: Optional[Timer] = None
 
     # ----- Compose / mount ---------------------------------------------------
 
     def compose(self) -> ComposeResult:
         yield _ScannerHeader()
+        yield _PentestBar(" [bold]p[/] PENTEST: OFF", classes="-off")
         yield _ChannelBar()
         array = self.app.array
         supported = list(array.supported_channels) if array else []
@@ -524,6 +552,68 @@ class ScannerView(Screen):
         return self.ap_cache.get(bssid) if bssid else None
 
     # ----- WPS PBC opportunistic capture -------------------------------------
+
+    def action_toggle_pentest(self) -> None:
+        """Arm/start or stop the channel-batched mass capture campaign."""
+        bar = self.query_one(_PentestBar)
+        if self._pentest is not None and not self._pentest.done:
+            self._pentest.request_stop()
+            self._write_log(treelog.header(
+                "[bold magenta]PENTEST[/bold magenta] stopping…", color="yellow"))
+            bar.update(" [bold]p[/] PENTEST: STOPPING")
+            bar.set_classes("-on")
+            return
+        if Campaign.active is not None:
+            self.notify("Another campaign owns the radio; stop it first", severity="warning")
+            return
+        array = self.app.array
+        if array is None:
+            self._write_log("[bold red][!] No active interface.[/bold red]")
+            return
+        now = time.monotonic()
+        authorized_env = os.environ.get("WIFIT3_PENTEST") == "1"
+        if not authorized_env and now - self._pentest_armed > 6.0:
+            self._pentest_armed = now
+            self._write_log(treelog.header(
+                "[bold magenta]PENTEST[/bold magenta] [yellow]Authorized engagement only[/yellow] "
+                "- press [bold]p[/bold] again within 6s to start mass deauth + PMKID",
+                color="yellow"))
+            bar.update(" [bold]p[/] PENTEST: ARMED (press p to start)")
+            bar.add_class("-on")
+            return
+        self._pentest_armed = 0.0
+        self._pentest = PentestMassCampaign(array, log=self._write_log)
+        bar.update(" [bold magenta]● PENTEST[/bold magenta] starting…")
+        bar.set_classes("-on")
+        if self._pentest.run(self._write_log):
+            self._pentest_timer = self.set_interval(0.4, self._update_pentest_bar)
+        else:
+            self._pentest = None
+            bar.update(" [bold]p[/] PENTEST: OFF")
+            bar.set_classes("-off")
+
+    def _update_pentest_bar(self) -> None:
+        bar = self.query_one(_PentestBar)
+        p = self._pentest
+        if p is None or p.done:
+            if self._pentest_timer is not None:
+                self._pentest_timer.stop()
+                self._pentest_timer = None
+            bar.update(" [bold]p[/] PENTEST: OFF")
+            bar.set_classes("-off")
+            self._pentest = None
+            return
+        s = p.stats
+        bar.update(
+            f" [bold magenta]● PENTEST[/bold magenta] [p] stop · "
+            f"[green]{s.handshakes}[/green] HS [cyan]{s.pmkids}[/cyan] PMKID "
+            f"· {s.done}/{s.total} AP · TX {s.sent}"
+        )
+        bar.set_classes("-on")
+
+    def on_unmount(self) -> None:
+        if self._pentest is not None and not self._pentest.done:
+            self._pentest.request_stop()
 
     def action_wps_pbc_mode(self) -> None:
         """Toggle WPS PBC auto-invade on/off (ON by default)."""

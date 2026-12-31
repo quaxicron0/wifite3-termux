@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 PIN_DIGITS = 8
 MAX_PIN_DIGITS = 10
-_WORKERS = max(1, min(6, os.cpu_count() or 1))
+_WORKERS = max(1, min(os.cpu_count() or 1, 16))  # all cores: 4 LITTLE + 4 big + 1 prime
 _SAVE_EVERY = 4096          # candidates between offset checkpoints
 _STATE_SUFFIX = ".pin8"
 
@@ -104,6 +104,9 @@ class PinCrackTool(VaultTool):
         lines_by_essid: dict[bytes, list[Hc22000Line]] = {}
         for _, line in lines:
             lines_by_essid.setdefault(bytes.fromhex(line.essid), []).append(line)
+        # Check PMKID (WPA*01, one HMAC-SHA1) before full 4-way MIC derivations.
+        for essid in lines_by_essid:
+            lines_by_essid[essid].sort(key=lambda line: 0 if line.kind == "01" else 1)
         state_path = pin_state_path(job.capture_path)
         resume_at = self._resume_offset(state_path, digits)
         run = _PinRun(digits=digits, total=10 ** digits, lines_by_essid=lines_by_essid,
@@ -175,9 +178,16 @@ class PinCrackTool(VaultTool):
                 continue
             with run.lock:
                 index = run.next_index
-                run.next_index += 1
-            if index >= run.total:
-                return
+                if index >= run.total:
+                    return
+                run.next_index = index + 1
+                run.tried += 1
+                save = run.tried % _SAVE_EVERY == 0
+                if save:
+                    self._save_state(run)
+            # hashlib.pbkdf2_hmac releases the GIL, so one worker per core runs in
+            # parallel; dynamic single-index claiming lets the faster big/prime
+            # cores pull proportionally more work instead of waiting on LITTLE cores.
             try:
                 self._try_psk(run, f"{index:0{run.digits}d}")
             except Exception as exc:
@@ -185,10 +195,6 @@ class PinCrackTool(VaultTool):
                 run.error = str(exc)
                 run.stop.set()
                 return
-            with run.lock:
-                run.tried += 1
-                if run.tried % _SAVE_EVERY == 0:
-                    self._save_state(run)
 
     @staticmethod
     def _try_psk(run: _PinRun, psk: str) -> None:
