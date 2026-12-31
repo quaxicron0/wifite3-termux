@@ -166,3 +166,8 @@ def test_pin_crack_pause_holds_the_workers_until_resumed(tool, tmp_path, mocker)
 def test_the_pin_button_needs_no_launch_modal(tool):
     assert tool.quick_start
     assert ToolName.PIN_CRACK not in UI_TOOLS
+
+
+def test_pin_crack_tool_exposes_capture_types_for_vault_ui():
+    from wifit3.models import HASHLINE_CAPTURE_TYPES
+    assert PinCrackTool.capture_types == HASHLINE_CAPTURE_TYPES

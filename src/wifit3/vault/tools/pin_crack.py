@@ -18,7 +18,7 @@ from typing import Optional, Sequence
 from wifit3.crack import wpa_psk
 from wifit3.crack.hc22000_format import Hc22000Line
 from wifit3.dot11 import wpa
-from wifit3.models import PersistedCapture, ToolCapability, ToolResult, ToolStatus
+from wifit3.models import HASHLINE_CAPTURE_TYPES, PersistedCapture, ToolCapability, ToolResult, ToolStatus
 from wifit3.models.jobs import JobAction, JobState, ToolName
 from wifit3.persist.config import Config
 from wifit3.vault.tools.base import require_hashlines, VaultTool
@@ -89,6 +89,7 @@ class PinCrackTool(VaultTool):
     description = "8-digit numeric PIN (00000000-99999999)"
     quick_start = True          # no launch modal: one press queues the job
     capabilities = ToolCapability.KILLABLE | ToolCapability.SINGLETON
+    capture_types = HASHLINE_CAPTURE_TYPES
 
     def __init__(self) -> None:
         self._runs: dict[str, _PinRun] = {}
