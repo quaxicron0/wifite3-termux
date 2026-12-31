@@ -287,6 +287,7 @@ class ScannerView(Screen):
         self._pentest_armed: float = 0.0
         self._pentest_timer: Optional[Timer] = None
         self._status_timer: Optional[Timer] = None
+        self._autocrack_captured = 0
 
     # ----- Compose / mount ---------------------------------------------------
 
@@ -671,6 +672,7 @@ class ScannerView(Screen):
                 "[bold magenta]PENTEST[/bold magenta] stopping...", color="yellow"))
             bar.update(" [bold]p[/] PENTEST: STOPPING")
             bar.set_classes("-on")
+            self._maybe_autocrack(force=True)  # crack whatever was captured on stop/pause
             return
         if Campaign.active is not None:
             # Don't silently fail when another campaign (e.g. AutoDeauth) holds the radio.
@@ -696,11 +698,33 @@ class ScannerView(Screen):
         if self._pentest.run(self._write_log):
             if self._pentest_timer is None:
                 self._pentest_timer = self.set_interval(0.4, self._update_pentest_bar)
+            self._autocrack_captured = self._pentest.stats.captured
+            self._maybe_autocrack(force=True)  # start staged cracking immediately
         else:
             self._pentest = None
             bar.update(" [bold]p[/] PENTEST: OFF")
             bar.set_classes("-off")
             self.notify("Could not start PENTEST (radio busy)", severity="warning")
+
+    def _maybe_autocrack(self, force: bool = False) -> None:
+        """Queue the staged CPU cracker automatically for PENTEST captures.
+
+        Avoids stacking duplicate jobs: if a CPU crack job is already queued/running,
+        new captures are picked up on PENTEST stop/pause instead.
+        """
+        jobs = getattr(self.app, "active_jobs", [])
+        busy = any(j.tool_name == ToolName.CPU_CRACK
+                   and j.status in (ToolStatus.QUEUED, ToolStatus.RUNNING)
+                   for j in jobs)
+        if busy:
+            return
+        if not force and self._pentest is not None:
+            if self._pentest.stats.captured <= self._autocrack_captured:
+                return
+            self._autocrack_captured = self._pentest.stats.captured
+        if not self.app.vault.all_captures():
+            return
+        self.action_crack_all()
 
     def _update_pentest_bar(self) -> None:
         bar = self.query_one(_PentestBar)
@@ -711,16 +735,19 @@ class ScannerView(Screen):
                 self._pentest_timer = None
             bar.update(" [bold]p[/] PENTEST: OFF")
             bar.set_classes("-off")
+            self._maybe_autocrack(force=True)
             self._pentest = None
             return
         s = p.stats
+        if s.captured > self._autocrack_captured:
+            self._maybe_autocrack()
         if s.total == 0:
             bar.update(" [bold magenta]● PENTEST[/bold magenta] [p] stop · waiting for PSK APs...")
         else:
             bar.update(
                 f" [bold magenta]● PENTEST[/bold magenta] [p] stop · "
                 f"[green]{s.handshakes}[/green] HS [cyan]{s.pmkids}[/cyan] PMKID "
-                f"· {s.done}/{s.total} AP · TX {s.sent}"
+                f"· {s.captured}/{s.total} CAP · TX {s.sent}"
             )
         bar.set_classes("-on")
 

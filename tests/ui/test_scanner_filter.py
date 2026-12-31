@@ -259,3 +259,28 @@ async def test_status_indicators_show_radio_and_capture_counts():
         app.screen._update_status_indicators()
         text = str(app.screen.query_one(_StatusIndicators).render())
         assert "CH:" in text and "AP:" in text and "CAP:" in text
+
+
+@pytest.mark.asyncio
+async def test_pentest_bar_and_autostart_cracking(mocker):
+    from wifit3.ui.screens.scanner import PentestConfirmModal
+    from wifit3.campaigns.pentest import PentestStats
+
+    app = _ScannerHost(_FakeArray([], [1, 6, 11]))
+    app.active_jobs = []
+    mocker.patch.object(app.vault, "all_captures", return_value=[object()])
+    async with app.run_test(size=(62, 37)) as pilot:
+        await pilot.pause(0)
+        scanner = app.screen
+        run = mocker.patch("wifit3.ui.screens.scanner.PentestMassCampaign.run",
+                           side_effect=lambda *_a, **_kw: (setattr(scanner._pentest, "stats", PentestStats(total=27)), True)[1])
+        autocrack = mocker.patch.object(scanner, "action_crack_all")
+        await pilot.press("p")
+        await pilot.pause(0)
+        assert isinstance(app.screen, PentestConfirmModal)
+        await pilot.click("#start")
+        await pilot.pause(0)
+        assert run.call_count == 1
+        assert autocrack.call_count == 1
+        # Status bar must not crash on a live campaign.
+        scanner._update_pentest_bar()
